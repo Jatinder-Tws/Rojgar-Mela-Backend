@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.shared.models.user import User
 from app.modules.super_admin.schemas.super_admin import (
-    AdminApplicationListItem, AdminApplicationListResponse, AdminAssessmentListResponse, AdminInterviewListResponse,
+    AdminAIInterviewListResponse, AdminApplicationListItem, AdminApplicationListResponse, AdminAssessmentListResponse, AdminInterviewListResponse,
     AdminJobCreate, AdminJobUpdate, AdminJobDetailResponse, AdminJobListResponse, AdminJobProviderOptionsResponse,
     AdminMatchListResponse, AdminProviderCreate, AdminProviderUpdate, AdminShortlistRequest,
     AdminSeekerCreate, AdminSeekerUpdate, AdminSetPasswordRequest, AdminPhoneVerificationRequest,
@@ -42,6 +42,7 @@ from app.modules.super_admin.controllers.super_admin_controller import (
     update_platform_application_status as ctrl_update_application_status,
     shortlist_platform_candidate as ctrl_shortlist_platform_candidate,
     list_platform_interviews as ctrl_list_interviews,
+    list_platform_ai_interviews as ctrl_list_ai_interviews,
     list_platform_assessments as ctrl_list_assessments,
     platform_stats as ctrl_platform_stats,
     detailed_platform_analytics as ctrl_detailed_analytics,
@@ -188,7 +189,7 @@ async def delete_job(
     admin: User = Depends(require_super_admin_or_permission("jobs")),
     db: AsyncSession = Depends(get_db),
 ):
-    await ctrl_delete_platform_job(db, job_id)
+    await ctrl_delete_platform_job(db, job_id, admin)
 
 
 @router.patch("/jobs/{job_id}/activate", response_model=AdminJobDetailResponse)
@@ -286,6 +287,23 @@ async def list_interviews(
     created_to: Optional[str] = Query(None, description="Scheduled to YYYY-MM-DD"),
 ):
     return await ctrl_list_interviews(db, page, page_size, search, created_from, created_to)
+
+
+@router.get("/ai-interviews", response_model=AdminAIInterviewListResponse)
+async def list_ai_interviews(
+    admin: User = Depends(require_super_admin_or_permission("applications")),
+    db: AsyncSession = Depends(get_db),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: Optional[str] = None,
+    status: Optional[str] = None,
+    job_id: Optional[str] = None,
+    created_from: Optional[str] = Query(None, description="Created from YYYY-MM-DD"),
+    created_to: Optional[str] = Query(None, description="Created to YYYY-MM-DD"),
+):
+    return await ctrl_list_ai_interviews(
+        db, page, page_size, search, status, job_id, created_from, created_to
+    )
 
 
 @router.get("/assessments", response_model=AdminAssessmentListResponse)

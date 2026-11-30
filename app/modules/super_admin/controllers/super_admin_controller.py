@@ -1084,7 +1084,7 @@ async def list_platform_matches(
 
     total = await db.scalar(count_q) or 0
     offset = (page - 1) * page_size
-    rows = (await db.execute(base.order_by(Match.score.desc(), Match.created_at.desc()).offset(offset).limit(page_size))).all()
+    rows = (await db.execute(base.order_by(Match.created_at.desc(), Match.score.desc()).offset(offset).limit(page_size))).all()
 
     app_by_pair: dict[tuple[str, str], Application] = {}
     if rows:
@@ -1583,6 +1583,112 @@ async def list_platform_interviews(
         for iv, seeker, provider, job in rows
     ]
     return AdminInterviewListResponse(items=items, total=int(total), page=page, page_size=page_size)
+
+
+async def list_platform_ai_interviews(
+    db: AsyncSession,
+    page: int,
+    page_size: int,
+    search: Optional[str] = None,
+    status: Optional[str] = None,
+    job_id: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+):
+    from sqlalchemy.orm import aliased
+    from app.modules.jobs_portal.models.ai_interview import AIInterviewSession
+    from app.modules.super_admin.schemas.super_admin import (
+        AdminAIInterviewListItem,
+        AdminAIInterviewListResponse,
+    )
+
+    Seeker = aliased(User)
+    Provider = aliased(User)
+    date_filters = _created_range_filters(AIInterviewSession.created_at, created_from, created_to)
+
+    base = (
+        select(AIInterviewSession, Application, Seeker, Provider, JobPosting)
+        .join(Application, AIInterviewSession.application_id == Application.id)
+        .join(Seeker, AIInterviewSession.seeker_id == Seeker.id)
+        .join(JobPosting, AIInterviewSession.job_id == JobPosting.id)
+        .join(Provider, JobPosting.provider_id == Provider.id)
+    )
+    count_q = (
+        select(func.count(AIInterviewSession.id))
+        .select_from(AIInterviewSession)
+        .join(Application, AIInterviewSession.application_id == Application.id)
+        .join(Seeker, AIInterviewSession.seeker_id == Seeker.id)
+        .join(JobPosting, AIInterviewSession.job_id == JobPosting.id)
+        .join(Provider, JobPosting.provider_id == Provider.id)
+    )
+
+    filters = list(date_filters)
+    if status and status.strip() and status.strip().lower() != "all":
+        filters.append(AIInterviewSession.status == status.strip().lower())
+    if job_id and job_id.strip():
+        filters.append(AIInterviewSession.job_id == job_id.strip())
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                JobPosting.title.ilike(term),
+                Seeker.first_name.ilike(term),
+                Seeker.last_name.ilike(term),
+                Seeker.email.ilike(term),
+                Provider.company_name.ilike(term),
+            )
+        )
+
+    if filters:
+        base = base.where(*filters)
+        count_q = count_q.where(*filters)
+
+    total = await db.scalar(count_q) or 0
+    offset = (page - 1) * page_size
+    rows = (
+        await db.execute(
+            base.order_by(AIInterviewSession.created_at.desc()).offset(offset).limit(page_size)
+        )
+    ).all()
+
+    items = []
+    for sess, app, seeker, provider, job in rows:
+        ai_fb = app.ai_feedback if isinstance(app.ai_feedback, dict) else {}
+        report = sess.evaluation_report if isinstance(sess.evaluation_report, dict) else None
+        result_label = ai_fb.get("result")
+        if not result_label and sess.score is not None:
+            threshold = int(job.selection_threshold or 70) if job else 70
+            result_label = "Passed" if sess.score >= threshold else "Failed"
+        items.append(
+            AdminAIInterviewListItem(
+                id=str(sess.id),
+                application_id=str(sess.application_id),
+                seeker_id=str(seeker.id) if seeker and seeker.id else None,
+                seeker_name=_user_display_name(seeker),
+                seeker_email=seeker.email if seeker else None,
+                seeker_phone=getattr(seeker, "phone", None) if seeker else None,
+                provider_id=str(provider.id) if provider and provider.id else None,
+                provider_name=provider.company_name or _user_display_name(provider, "Provider"),
+                company_name=provider.company_name if provider else None,
+                job_id=str(job.id),
+                job_title=job.title,
+                mode=sess.mode or "text",
+                status=sess.status or "in_progress",
+                score=sess.score,
+                result=result_label,
+                recommendation=(report or {}).get("recommendation") or ai_fb.get("recommendation"),
+                feedback=sess.feedback,
+                duration_seconds=sess.duration_seconds,
+                evaluation_report=report,
+                voice_metrics=sess.voice_metrics if isinstance(sess.voice_metrics, dict) else None,
+                cheat_flags=sess.cheat_flags if isinstance(sess.cheat_flags, list) else [],
+                transcript=sess.chat_history if isinstance(sess.chat_history, list) else [],
+                created_at=sess.created_at,
+                completed_at=sess.completed_at,
+            )
+        )
+
+    return AdminAIInterviewListResponse(items=items, total=int(total), page=page, page_size=page_size)
 
 
 async def list_platform_assessments(

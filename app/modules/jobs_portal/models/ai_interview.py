@@ -18,11 +18,18 @@ class AIInterviewSession(Base):
 
     # Store the conversation history: [{"role": "bot", "content": "..."}, {"role": "user", "content": "..."}]
     chat_history = Column(JSON, default=list, nullable=False)
-    
-    status = Column(String(20), default="in_progress") # in_progress, completed, failed
+
+    mode = Column(String(20), default="voice_live", server_default="text", nullable=False)  # voice_live | text
+    status = Column(String(20), default="in_progress")  # in_progress, completed, expired, failed
     score = Column(Integer, nullable=True)
     feedback = Column(Text, nullable=True)
-    
+    duration_seconds = Column(Integer, nullable=True)
+    evaluation_report = Column(JSON, nullable=True)  # Detailed breakdown: technical, knowledge, confidence, english, strengths, gaps, etc.
+    voice_metrics = Column(JSON, nullable=True)      # Live audio telemetry: wpm, filler_count, clarity, confidence, stress_level, tone
+    cheat_flags = Column(JSON, nullable=True)        # Browser focus-loss / anti-cheat signals
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 

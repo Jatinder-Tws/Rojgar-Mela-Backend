@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.modules.jobs_portal.models.job import JobPosting, JobType
 from app.modules.jobs_portal.services.company_profile_service import public_company_payload
+from app.shared.models.master import MasterIndustry
 
 
 def _plain_snippet(value: Any, limit: int = 180) -> Optional[str]:
@@ -311,29 +312,76 @@ def _apply_shifts(query: Select, shifts: list[str]) -> Select:
     return query
 
 
-def _apply_experience_years(query: Select, exp_years: Optional[int]) -> Select:
-    if exp_years is None or exp_years <= 0:
-        return query
+def _parse_exp_range(exp_req: Optional[str]) -> Optional[tuple[int, int]]:
+    if not exp_req or not exp_req.strip():
+        return None
+    text = exp_req.strip().lower()
+    if "fresher" in text or "entry" in text:
+        nums = [int(n) for n in re.findall(r"\d+", text)]
+        if nums:
+            return (0, max(nums))
+        return (0, 0)
+    if "senior" in text:
+        return (5, 99)
+    nums = [int(n) for n in re.findall(r"\d+", text)]
+    if not nums:
+        return None
+    if "+" in text or "more" in text or "above" in text:
+        return (nums[0], 99)
+    if len(nums) >= 2:
+        return (min(nums[0], nums[1]), max(nums[0], nums[1]))
+    return (nums[0], nums[0])
+
+
+def _exp_matches_years(exp_req: Optional[str], exp_years: int) -> bool:
+    rng = _parse_exp_range(exp_req)
+    if rng is None:
+        return True
+    lo, hi = rng
     if exp_years >= 31:
-        return query.filter(
-            or_(
-                func.lower(JobPosting.experience_required).like("%30%"),
-                func.lower(JobPosting.experience_required).like("%25%"),
-                func.lower(JobPosting.experience_required).like("%20%"),
-                func.lower(JobPosting.experience_required).like("%15%"),
-                func.lower(JobPosting.experience_required).like("%10+%"),
-                func.lower(JobPosting.experience_required).like("%senior%"),
-            )
-        )
-    y = str(exp_years)
-    return query.filter(
-        or_(
-            func.lower(JobPosting.experience_required).like(f"%{y}%"),
-            func.lower(JobPosting.experience_required).like(f"%{exp_years - 1}%"),
-            func.lower(JobPosting.experience_required).like("%fresher%"),
-            JobPosting.experience_required.is_(None),
-        )
-    )
+        return hi >= 10
+    return lo <= exp_years <= hi
+
+
+def _parse_salary_lakh_range(salary_range: Optional[str]) -> Optional[tuple[float, float]]:
+    if not salary_range or not salary_range.strip():
+        return None
+    text = salary_range.strip().lower().replace(",", "")
+    if "not disclosed" in text or "negotiable" in text:
+        return None
+    nums = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
+    if not nums:
+        return None
+    lo = nums[0]
+    hi = nums[1] if len(nums) >= 2 else nums[0]
+    if lo > hi:
+        lo, hi = hi, lo
+    is_monthly = any(tok in text for tok in ("/month", "per month", "pm", "monthly", "/mo"))
+    is_lpa = any(tok in text for tok in ("lpa", "lakh", "lac")) or (not is_monthly and hi <= 100)
+    if is_monthly or (not is_lpa and hi >= 1000):
+        # Convert monthly or raw INR to LPA
+        if hi < 500000:
+            return (round((lo * 12) / 100000.0, 2), round((hi * 12) / 100000.0, 2))
+        return (round(lo / 100000.0, 2), round(hi / 100000.0, 2))
+    return (lo, hi)
+
+
+def _salary_matches_lakh_range(
+    salary_range: Optional[str], salary_min: int, salary_max: int
+) -> bool:
+    rng = _parse_salary_lakh_range(salary_range)
+    if rng is None:
+        return False
+    lo, hi = rng
+    if hi < salary_min:
+        return False
+    if salary_max < 50 and lo > salary_max:
+        return False
+    return True
+
+
+def _apply_experience_years(query: Select, exp_years: Optional[int]) -> Select:
+    return query
 
 
 def _apply_salary_lakh_range(
@@ -341,18 +389,7 @@ def _apply_salary_lakh_range(
 ) -> Select:
     if salary_min <= 0 and salary_max >= 50:
         return query
-    conditions = []
-    lo = max(0, salary_min)
-    hi = min(50, salary_max)
-    for lakh in range(lo, hi + 1):
-        conditions.append(JobPosting.salary_range.ilike(f"%{lakh}%"))
-        conditions.append(JobPosting.salary_range.ilike(f"%{lakh}.%"))
-        if lakh < 10:
-            conditions.append(JobPosting.salary_range.ilike(f"%{lakh * 10000:,}%"))
-            conditions.append(JobPosting.salary_range.ilike(f"%{lakh * 10000}%"))
-    if conditions:
-        return query.filter(or_(*conditions))
-    return query
+    return query.filter(JobPosting.salary_range.isnot(None), JobPosting.salary_range != "")
 
 
 _EDUCATION_KEYWORDS = {
@@ -363,7 +400,7 @@ _EDUCATION_KEYWORDS = {
     "graduate": ["graduate", "graduation", "bachelor", "b.a", "b.com", "b.tech", "b.e"],
     "post_graduate": ["post graduate", "postgraduate", "master", "m.a", "m.com", "mba", "m.tech"],
     "phd": ["phd", "doctorate"],
-    "iti": ["iti"],
+    "iti": ["education: iti", "iti pass", "iti diploma", "iti certificate", " iti "],
     "any": ["education: any", "any qualification", "any graduate"],
 }
 
@@ -376,9 +413,9 @@ _ENGAGEMENT_KEYWORDS = {
 
 _ENGLISH_KEYWORDS = {
     "no_english": ["no english"],
-    "basic": ["basic english", "basic"],
-    "good": ["good english", "intermediate", "advanced english"],
-    "fluent": ["fluent", "excellent english"],
+    "basic": ["basic english"],
+    "good": ["good english", "intermediate english", "advanced english"],
+    "fluent": ["fluent english", "excellent english"],
 }
 
 _GENDER_KEYWORDS = {
@@ -388,23 +425,109 @@ _GENDER_KEYWORDS = {
 }
 
 _INDUSTRY_KEYWORDS = {
-    "sales": ["sales", "business development", "bd"],
+    "agriculture": ["agriculture", "agri", "farming"],
+    "automotive": ["automotive", "automobile", "auto "],
+    "aviation": ["aviation", "airline", "airport"],
+    "banking_finance": ["banking", "finance", "accounting", "accounts"],
+    "bpo": ["bpo", "kpo", "telecaller", "telecalling", "call center"],
+    "construction": ["construction", "site engineer", "civil"],
+    "consulting": ["consulting", "consultant"],
+    "education": ["education", "teaching", "teacher", "training"],
+    "energy": ["energy", "power", "solar", "renewable"],
+    "fashion_textiles": ["fashion", "textile", "apparel", "garment"],
+    "fmcg": ["fmcg", "consumer goods"],
+    "government": ["government", "govt", "public sector", "psu"],
     "healthcare": ["healthcare", "hospital", "medical", "life sciences"],
-    "it": ["software", "developer", "it ", "information security", "engineering"],
-    "retail": ["retail", "ecommerce", "e-commerce", "counter sales"],
-    "delivery": ["delivery", "driver", "logistics"],
-    "bpo": ["bpo", "telecaller", "telecalling", "call center"],
-    "finance": ["finance", "accounting", "accounts"],
-    "hr": ["human resource", " hr", "recruitment"],
-    "marketing": ["marketing", "digital marketing", "brand"],
-    "manufacturing": ["manufacturing", "production"],
     "hospitality": ["hospitality", "hotel", "restaurant", "tourism"],
-    "education": ["teaching", "teacher", "training", "education"],
-    "construction": ["construction", "site engineer"],
+    "hr": ["human resource", "hr ", "recruitment"],
+    "it": ["information technology", "it & software", "it & information", "software", "developer", "information security"],
+    "it_software": ["it & software", "information technology", "software", "developer", "information security"],
+    "legal": ["legal", "law", "advocate", "compliance"],
+    "logistics": ["logistics", "delivery", "driver", "supply chain", "warehouse"],
+    "manufacturing": ["manufacturing", "production", "factory"],
+    "media_entertainment": ["media", "entertainment", "journalism", "broadcast"],
+    "pharmaceuticals": ["pharmaceutical", "pharma"],
+    "real_estate": ["real estate", "property", "realtor"],
+    "retail": ["retail", "ecommerce", "e-commerce", "counter sales"],
+    "startups": ["startup", "entrepreneurship"],
+    "telecommunications": ["telecommunication", "telecom"],
+    # Legacy URL slug compatibility
+    "sales": ["sales", "business development", "bd"],
+    "delivery": ["delivery", "driver", "logistics"],
+    "finance": ["finance", "accounting", "accounts"],
+    "marketing": ["marketing", "digital marketing", "brand"],
     "data_science": ["data science", "analytics", "data analyst"],
     "customer_support": ["customer support", "customer service"],
     "admin": ["back office", "admin", "data entry"],
 }
+
+_INDUSTRY_ALIAS_GROUPS: list[tuple[set[str], list[str], set[str]]] = [
+    (
+        {"it", "it_software", "information technology", "it & software", "it and software", "it/software", "it / saas", "technology", "tech"},
+        ["information technology", "it & software", "it & information", "software", "developer", "information security"],
+        {"it"},
+    ),
+    (
+        {"banking_finance", "banking & finance", "finance", "finance & accounting"},
+        ["banking", "finance", "accounting", "accounts"],
+        {"bfsi"},
+    ),
+    (
+        {"bpo", "bpo/kpo", "telecaller / bpo"},
+        ["bpo", "kpo", "telecaller", "telecalling", "call center"],
+        {"bpo", "kpo"},
+    ),
+    (
+        {"hr", "human resources"},
+        ["human resource", "hr ", "recruitment"],
+        {"hr"},
+    ),
+    (
+        {"retail", "retail & e-commerce", "retail & ecommerce"},
+        ["retail", "ecommerce", "e-commerce", "counter sales"],
+        set(),
+    ),
+    (
+        {"logistics", "delivery", "delivery / driver / logistics"},
+        ["logistics", "delivery", "driver", "supply chain", "warehouse"],
+        set(),
+    ),
+    (
+        {"fashion_textiles", "fashion & textiles"},
+        ["fashion", "textile", "apparel", "garment"],
+        set(),
+    ),
+    (
+        {"media_entertainment", "media & entertainment"},
+        ["media", "entertainment", "journalism", "broadcast"],
+        set(),
+    ),
+    (
+        {"real_estate", "real estate"},
+        ["real estate", "property", "realtor"],
+        set(),
+    ),
+    (
+        {"startups", "startups & entrepreneurship"},
+        ["startup", "entrepreneurship"],
+        set(),
+    ),
+]
+
+
+def _industry_terms(val: str) -> tuple[list[str], set[str]]:
+    norm = (val or "").strip().lower()
+    if not norm:
+        return [], set()
+    for aliases, kws, exact_inds in _INDUSTRY_ALIAS_GROUPS:
+        if norm in aliases:
+            return kws, exact_inds
+    if norm in _INDUSTRY_KEYWORDS:
+        return _INDUSTRY_KEYWORDS[norm], set()
+    slug = norm.replace(" & ", "_").replace("/", "_").replace(" ", "_")
+    if slug in _INDUSTRY_KEYWORDS:
+        return _INDUSTRY_KEYWORDS[slug], set()
+    return [norm.replace("_", " ")], set()
 
 
 def _text_matches_keywords(keywords: list[str]):
@@ -444,6 +567,14 @@ def _apply_keyword_filters(
 
     if education:
         conds = _match_keywords(_EDUCATION_KEYWORDS, education)
+        for val in education:
+            key = (val or "").strip().lower()
+            if key:
+                conds.append(
+                    func.lower(
+                        JobPosting.source_metadata["posting_form"]["education"].as_string()
+                    ) == key
+                )
         if conds:
             query = query.filter(or_(*conds))
     if english:
@@ -468,23 +599,52 @@ def _apply_keyword_filters(
     if industries:
         conds = []
         for val in industries:
-            for kw in _INDUSTRY_KEYWORDS.get(val, [val.replace("_", " ")]):
-                conds.append(func.lower(JobPosting.industry).like(f"%{kw}%"))
-                conds.append(func.lower(JobPosting.title).like(f"%{kw}%"))
-                conds.append(func.lower(JobPosting.description).like(f"%{kw}%"))
+            kws, exact_inds = _industry_terms(val)
+            for exact in exact_inds:
+                conds.append(func.lower(func.trim(func.coalesce(JobPosting.industry, ""))) == exact)
+                conds.append(func.lower(func.coalesce(JobPosting.industry, "")).like(f"{exact} %"))
+                conds.append(func.lower(func.coalesce(JobPosting.industry, "")).like(f"{exact}/%"))
+                conds.append(func.lower(func.coalesce(JobPosting.industry, "")).like(f"{exact}&%"))
+            for kw in kws:
+                kw_l = kw.lower()
+                conds.append(func.lower(func.coalesce(JobPosting.industry, "")).like(f"%{kw_l}%"))
+                conds.append(func.lower(func.coalesce(JobPosting.title, "")).like(f"%{kw_l}%"))
         if conds:
             query = query.filter(or_(*conds))
     if engagement:
         conds = _match_keywords(_ENGAGEMENT_KEYWORDS, engagement)
+        for val in engagement:
+            key = (val or "").strip().lower()
+            if key:
+                conds.append(
+                    func.lower(
+                        JobPosting.source_metadata["posting_form"]["engagement"].as_string()
+                    ) == key
+                )
         if conds:
             query = query.filter(or_(*conds))
     return query
 
 
 def _job_matches_keywords(job: JobPosting, keyword_map: dict[str, list[str]], value: str) -> bool:
-    text = f"{job.title or ''} {job.description or ''} {job.industry or ''}".lower()
+    text = f"{job.title or ''} {job.description or ''}".lower()
     for kw in keyword_map.get(value, [value.replace("_", " ")]):
         if kw in text:
+            return True
+    return False
+
+
+def _job_matches_industry(job: JobPosting, value: str) -> bool:
+    ind_raw = (job.industry or "").strip().lower()
+    text = f"{ind_raw} {job.title or ''}".lower()
+    kws, exact_inds = _industry_terms(value)
+    if ind_raw in exact_inds or any(
+        ind_raw.startswith(f"{ex} ") or ind_raw.startswith(f"{ex}/") or ind_raw.startswith(f"{ex}&")
+        for ex in exact_inds
+    ):
+        return True
+    for kw in kws:
+        if kw.lower() in text:
             return True
     return False
 
@@ -524,7 +684,18 @@ async def get_job_filter_facets(
         date_filter=date_filter,
     )
     result = await db.execute(base.limit(3000))
-    jobs = result.scalars().all()
+    jobs = _refine_jobs_range_filters(
+        result.scalars().all(),
+        exp_years=exp_years,
+        salary_min=salary_min,
+        salary_max=salary_max,
+    )
+
+    master_ind_res = await db.execute(select(MasterIndustry.name))
+    industry_keys = list(dict.fromkeys([
+        *_INDUSTRY_KEYWORDS.keys(),
+        *[row[0] for row in master_ind_res.all() if row[0]],
+    ]))
 
     facets: dict[str, dict[str, int]] = {
         "work_mode": {},
@@ -558,8 +729,10 @@ async def get_job_filter_facets(
         sh = job.shift or "day"
         facets["work_shift"][sh] = facets["work_shift"].get(sh, 0) + 1
 
+        details = job.posting_details if isinstance(job.posting_details, dict) else {}
+        edu_val = (details.get("education") or "").strip().lower()
         for key in _EDUCATION_KEYWORDS:
-            if _job_matches_keywords(job, _EDUCATION_KEYWORDS, key):
+            if edu_val == key or _job_matches_keywords(job, _EDUCATION_KEYWORDS, key):
                 facets["education"][key] = facets["education"].get(key, 0) + 1
         for key in _ENGLISH_KEYWORDS:
             if _job_matches_keywords(job, _ENGLISH_KEYWORDS, key):
@@ -573,10 +746,9 @@ async def get_job_filter_facets(
         if not male_only:
             facets["gender"]["female"] = facets["gender"].get("female", 0) + 1
 
-        for key in _INDUSTRY_KEYWORDS:
-            if _job_matches_keywords(job, _INDUSTRY_KEYWORDS, key):
+        for key in industry_keys:
+            if _job_matches_industry(job, key):
                 facets["industry"][key] = facets["industry"].get(key, 0) + 1
-        details = job.posting_details if isinstance(job.posting_details, dict) else {}
         eng_val = (details.get("engagement") or "").strip().lower()
         for key in _ENGAGEMENT_KEYWORDS:
             if eng_val == key or _job_matches_keywords(job, _ENGAGEMENT_KEYWORDS, key):
@@ -663,6 +835,27 @@ def build_public_jobs_query(
     return query
 
 
+def _refine_jobs_range_filters(
+    jobs: list[JobPosting],
+    *,
+    exp_years: Optional[int] = None,
+    salary_min: int = 0,
+    salary_max: int = 50,
+) -> list[JobPosting]:
+    need_exp = exp_years is not None and exp_years > 0
+    need_sal = salary_min > 0 or salary_max < 50
+    if not need_exp and not need_sal:
+        return jobs
+    out = []
+    for job in jobs:
+        if need_exp and not _exp_matches_years(job.experience_required, exp_years or 0):
+            continue
+        if need_sal and not _salary_matches_lakh_range(job.salary_range, salary_min, salary_max):
+            continue
+        out.append(job)
+    return out
+
+
 async def search_public_jobs(
     db: AsyncSession,
     *,
@@ -710,18 +903,36 @@ async def search_public_jobs(
         sort=sort,
     )
 
-    count_result = await db.execute(select(func.count()).select_from(base.subquery()))
-    total = count_result.scalar() or 0
+    needs_python_pass = (
+        sort == "salary"
+        or (exp_years is not None and exp_years > 0)
+        or salary_min > 0
+        or salary_max < 50
+    )
+    if needs_python_pass:
+        result = await db.execute(base.limit(3000))
+        matched = _refine_jobs_range_filters(
+            list(result.scalars().all()),
+            exp_years=exp_years,
+            salary_min=salary_min,
+            salary_max=salary_max,
+        )
+        if sort == "salary":
+            matched.sort(
+                key=lambda j: _salary_sort_key(j.salary_range),
+                reverse=True,
+            )
+        total = len(matched)
+        start = (page - 1) * page_size
+        jobs = matched[start : start + page_size]
+    else:
+        count_result = await db.execute(select(func.count()).select_from(base.subquery()))
+        total = count_result.scalar() or 0
 
-    result = await db.execute(base.offset((page - 1) * page_size).limit(page_size))
-    jobs = result.scalars().all()
+        result = await db.execute(base.offset((page - 1) * page_size).limit(page_size))
+        jobs = result.scalars().all()
 
     items = [serialize_public_job(j) for j in jobs]
-    if sort == "salary":
-        items.sort(
-            key=lambda j: _salary_sort_key(j.get("salary_range")),
-            reverse=True,
-        )
 
     total_pages = max(1, (total + page_size - 1) // page_size)
     return {
@@ -733,16 +944,11 @@ async def search_public_jobs(
     }
 
 
-def _salary_sort_key(salary_range: Optional[str]) -> int:
-    if not salary_range:
-        return 0
-    nums = re.findall(r"\d+", salary_range.replace(",", ""))
-    if not nums:
-        return 0
-    val = int(nums[0])
-    if "lpa" in salary_range.lower() and val < 100:
-        return val * 100000
-    return val
+def _salary_sort_key(salary_range: Optional[str]) -> float:
+    rng = _parse_salary_lakh_range(salary_range)
+    if rng is None:
+        return -1.0
+    return rng[1]
 
 
 _STREET_PART_RE = re.compile(

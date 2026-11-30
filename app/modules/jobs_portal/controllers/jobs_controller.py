@@ -661,9 +661,18 @@ def _format_candidate_experience(user_experience: Optional[str], total_experienc
     if total_experience_years is not None:
         try:
             yrs_num = float(total_experience_years)
-            if yrs_num.is_integer():
-                return f"{int(yrs_num)} yrs exp"
-            return f"{yrs_num:g} yrs exp"
+            if yrs_num >= 0:
+                total_months = round(yrs_num * 12)
+                if total_months == 0:
+                    return "Fresher"
+                yrs = total_months // 12
+                mos = total_months % 12
+                parts = []
+                if yrs > 0:
+                    parts.append(f"{yrs} {'yr' if yrs == 1 else 'yrs'}")
+                if mos > 0:
+                    parts.append(f"{mos} {'mo' if mos == 1 else 'mos'}")
+                return f"{' '.join(parts)} exp"
         except (TypeError, ValueError):
             pass
     raw_exp = (user_experience or "").strip()

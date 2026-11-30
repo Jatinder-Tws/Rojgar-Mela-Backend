@@ -59,7 +59,7 @@ from app.shared.routers import (
     auth, master_data, notifications, users
 )
 from app.modules.jobs_portal.routers import (
-    ai_coach, ai_coach_live_ws, ai_interview, ai_screening, ai_screening_ws, analytics, applications, assessment, blog_public, career_enquiry,
+    ai_coach, ai_coach_live_ws, ai_interview, ai_interview_live_ws, ai_screening, ai_screening_ws, analytics, applications, assessment, blog_public, career_enquiry,
     career_roadmap, company_internships, company_profile, dashboard, event_category, event_lucky, external_candidate, industrial_visit, interviews, interview_scheduling,
     jobs, job_fair, landing_chat, master, matches, onboarding, portfolio, resumes, resume_builder,
     roadmap, saved_jobs, scholarships, site_announcement, college_public
@@ -98,6 +98,7 @@ routers = [
     onboarding.router,
     master.router,
     ai_interview.router,
+    ai_interview_live_ws.router,
     roadmap.router,
     career_roadmap.router,
     career_roadmap_admin.router,
@@ -176,6 +177,7 @@ async def api_stream_notifications_alias(user_id: str, request: Request):
 
 
 @app.get("/health")
+@app.get("/api/health")
 async def health():
     db_ok = False
     redis_ok = False

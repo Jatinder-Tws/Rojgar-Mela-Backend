@@ -765,6 +765,40 @@ class AdminInterviewListResponse(BaseModel):
     page_size: int
 
 
+class AdminAIInterviewListItem(BaseModel):
+    id: str
+    application_id: str
+    seeker_id: Optional[str] = None
+    seeker_name: str
+    seeker_email: Optional[str] = None
+    seeker_phone: Optional[str] = None
+    provider_id: Optional[str] = None
+    provider_name: str
+    company_name: Optional[str] = None
+    job_id: str
+    job_title: str
+    mode: str = "voice_live"
+    status: str = "in_progress"
+    score: Optional[int] = None
+    result: Optional[str] = None
+    recommendation: Optional[str] = None
+    feedback: Optional[str] = None
+    duration_seconds: Optional[int] = None
+    evaluation_report: Optional[dict] = None
+    voice_metrics: Optional[dict] = None
+    cheat_flags: Optional[list] = None
+    transcript: Optional[list] = None
+    created_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+
+class AdminAIInterviewListResponse(BaseModel):
+    items: List[AdminAIInterviewListItem]
+    total: int
+    page: int
+    page_size: int
+
+
 class AdminAssessmentListResponse(BaseModel):
     items: List[AdminAssessmentListItem]
     total: int

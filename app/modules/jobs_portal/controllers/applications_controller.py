@@ -197,7 +197,12 @@ async def apply_to_job(
             notif_msg,
         )
     # Auto-schedule runs after shortlist (not on raw apply) so recruiters review first.
-    return ApplicationOut.model_validate(app)
+    out = ApplicationOut.model_validate(app)
+    out.ai_interview_enabled = bool(job.ai_interview_enabled)
+    out.job_title = job.title
+    if provider:
+        out.company_name = provider.company_name
+    return out
 
 
 async def get_my_applications(user: User, db: AsyncSession) -> List[ApplicationOut]:

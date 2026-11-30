@@ -5,7 +5,7 @@ from typing import List
 from pydantic import BaseModel
 
 from app.core.database import get_db
-from app.core.dependencies import require_authenticated
+from app.core.dependencies import require_authenticated, require_super_admin_or_supervisor
 from app.modules.jobs_portal.services import master_industry_service as industry_svc
 from app.modules.jobs_portal.services.master_industry_service import (
     MasterIndustryCreate,
@@ -49,7 +49,7 @@ async def get_industries(db: AsyncSession = Depends(get_db)):
 async def create_industry(
     body: MasterIndustryCreate,
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_authenticated),
+    _user: User = Depends(require_super_admin_or_supervisor),
 ):
     return await industry_svc.create_industry(db, body)
 
@@ -58,7 +58,7 @@ async def update_industry(
     industry_id: str,
     body: MasterIndustryUpdate,
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_authenticated),
+    _user: User = Depends(require_super_admin_or_supervisor),
 ):
     return await industry_svc.update_industry(db, industry_id, body)
 
@@ -66,7 +66,7 @@ async def update_industry(
 async def delete_industry(
     industry_id: str,
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_authenticated),
+    _user: User = Depends(require_super_admin_or_supervisor),
 ):
     await industry_svc.delete_industry(db, industry_id)
     return None
