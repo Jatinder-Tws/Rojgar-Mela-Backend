@@ -468,8 +468,12 @@ async def _record_transaction(
 async def _emi_interest_for_enrollment(
     db: AsyncSession, enrollment: TrainingPortalEnrollment
 ) -> tuple[Optional[float], Optional[float], Optional[float]]:
-    """Returns (base_fee, interest_amount, interest_percent) when the enrollment's
-    total fee exceeds the course's standard fee (i.e. an EMI surcharge applies)."""
+    """Returns (base_fee, interest_amount, interest_percent) when the enrollment is
+    an EMI plan and its total fee exceeds the course's standard fee.
+    Full Payment / Free plans never incur EMI interest."""
+    is_emi = (getattr(enrollment, "payment_type", "") or "").strip().lower() == "emi"
+    if not is_emi:
+        return round(float(enrollment.total_fee or 0.0), 2), None, None
     if enrollment.enrollment_type != "course" or not enrollment.item_id:
         return None, None, None
     course_result = await db.execute(
@@ -491,18 +495,34 @@ async def _build_invoice(
     transaction: TrainingPortalTransaction,
     enrollment: TrainingPortalEnrollment,
 ) -> PortalPaymentInvoiceOut:
+    is_emi = (enrollment.payment_type or "").strip().lower() == "emi"
     base_fee, interest_amount, interest_percent = await _emi_interest_for_enrollment(db, enrollment)
+    emi_interest = round(float(interest_amount or 0.0), 2) if is_emi else 0.0
+    if not is_emi:
+        interest_amount = None
+        interest_percent = None
+
+    raw_total_fee = round(float(enrollment.total_fee or 0.0), 2)
+    original_course_fee = (
+        round(float(base_fee), 2)
+        if base_fee is not None
+        else round(max(0.0, raw_total_fee - emi_interest), 2)
+    )
+    subtotal_amount = round(original_course_fee + emi_interest, 2)
+    discount_amount = round(max(0.0, float(getattr(enrollment, "discount_amount", 0.0) or 0.0)), 2)
+    final_payable_amount = round(max(0.0, subtotal_amount - discount_amount), 2)
+
     line_items = [
         PortalInvoiceLineItem(
-            label=f"{transaction.program_title} ({transaction.transaction_type.title()})",
-            amount=transaction.amount,
+            label=f"{transaction.program_title} (Course Fee)",
+            amount=original_course_fee,
         )
     ]
-    if interest_amount:
+    if is_emi and emi_interest > 0:
         line_items.append(
             PortalInvoiceLineItem(
                 label=f"Includes EMI Interest / Surcharge ({interest_percent}% Interest)",
-                amount=interest_amount,
+                amount=emi_interest,
             )
         )
 
@@ -511,7 +531,22 @@ async def _build_invoice(
         .where(TrainingPortalTransaction.enrollment_id == enrollment.id)
         .order_by(TrainingPortalTransaction.created_at.desc())
     )
-    transaction_history = await transactions_to_out(db, txn_history_result.scalars().all())
+    txn_rows = txn_history_result.scalars().all()
+    transaction_history = await transactions_to_out(db, txn_rows)
+
+    successful_statuses = {"completed", "paid", "success", "captured"}
+    successful_payment_txns = [
+        t
+        for t in txn_rows
+        if (t.transaction_type or "").strip().lower() != "refund"
+        and (t.status or "").strip().lower() in successful_statuses
+    ]
+    if successful_payment_txns:
+        total_paid = round(sum(float(t.amount or 0.0) for t in successful_payment_txns), 2)
+    else:
+        total_paid = round(max(0.0, float(enrollment.paid_amount or 0.0)), 2)
+
+    remaining_balance = round(max(0.0, final_payable_amount - total_paid), 2)
 
     return PortalPaymentInvoiceOut(
         invoice_number=_make_invoice_number(transaction.transaction_id),
@@ -533,14 +568,17 @@ async def _build_invoice(
         status=transaction.status,
         currency=transaction.currency,
         amount=transaction.amount,
-        total_fee=enrollment.total_fee,
-        discount_amount=float(getattr(enrollment, "discount_amount", 0.0) or 0.0),
-        paid_amount=enrollment.paid_amount,
-        balance_due=enrollment.balance_due,
+        total_fee=subtotal_amount,
+        discount_amount=discount_amount,
+        paid_amount=total_paid,
+        balance_due=remaining_balance,
         enrollment_date=enrollment.enrollment_date,
         notes=transaction.notes or enrollment.notes,
         line_items=line_items,
-        base_fee=base_fee,
+        base_fee=original_course_fee,
+        original_course_fee=original_course_fee,
+        subtotal_amount=subtotal_amount,
+        final_payable_amount=final_payable_amount,
         emi_interest_amount=interest_amount,
         emi_interest_percent=interest_percent,
         transactions=transaction_history,

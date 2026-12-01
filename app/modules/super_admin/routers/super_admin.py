@@ -447,14 +447,14 @@ async def set_seeker_phone_verification(
 async def list_providers(
     admin: User = Depends(require_super_admin_or_permission("job_providers")), db: AsyncSession = Depends(get_db),
     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-    search: Optional[str] = None, status: Optional[str] = Query(None),
+    search: Optional[str] = None, industry: Optional[str] = Query(None), status: Optional[str] = Query(None),
     sort_by: Optional[str] = Query(None), sort_dir: Optional[str] = Query(None),
     created_from: Optional[str] = Query(None, description="Registered from YYYY-MM-DD"),
     created_to: Optional[str] = Query(None, description="Registered to YYYY-MM-DD"),
     has_active_job: Optional[bool] = Query(None, description="Only providers with at least one active job"),
 ):
     return await ctrl_list_providers(
-        db, page, page_size, search, status, sort_by, sort_dir, created_from, created_to, has_active_job
+        db, page, page_size, search, status, sort_by, sort_dir, created_from, created_to, has_active_job, industry
     )
 
 

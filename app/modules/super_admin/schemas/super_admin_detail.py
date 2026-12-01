@@ -130,6 +130,7 @@ class AdminProviderDetailResponse(BaseModel):
     # Company info
     company_name: Optional[str] = None
     company_type: Optional[str] = None
+    industry: Optional[str] = None
     company_location: Optional[str] = None
     company_address: Optional[str] = None
     company_size: Optional[str] = None

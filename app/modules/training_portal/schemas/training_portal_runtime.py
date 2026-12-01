@@ -567,6 +567,9 @@ class PortalPaymentInvoiceOut(BaseModel):
     payment_type: Optional[str] = None
     line_items: list[PortalInvoiceLineItem] = Field(default_factory=list)
     base_fee: Optional[float] = None
+    original_course_fee: Optional[float] = None
+    subtotal_amount: Optional[float] = None
+    final_payable_amount: Optional[float] = None
     emi_interest_amount: Optional[float] = None
     emi_interest_percent: Optional[float] = None
     transactions: list[PortalTransactionOut] = Field(default_factory=list)

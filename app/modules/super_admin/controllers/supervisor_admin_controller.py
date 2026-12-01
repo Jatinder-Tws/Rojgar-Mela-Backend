@@ -32,6 +32,7 @@ def _format_supervisor_out(profile: SupervisorProfile, user: User) -> Supervisor
         full_name=full_name,
         email=user.email,
         phone=user.phone,
+        profile_pic_url=user.profile_pic_url,
         department=profile.department,
         is_active=profile.is_active,
         permissions=profile.permissions or [],

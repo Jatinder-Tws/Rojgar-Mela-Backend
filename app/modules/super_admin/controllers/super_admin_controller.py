@@ -208,12 +208,12 @@ def _column_matches_industry_term(column, term: str):
     return column.op("~*")(pattern)
 
 
-def _seeker_industry_clause(industry: Optional[str]):
+def _seeker_industry_clause(industry: Optional[str], columns=(User.industry, User.preferred_job_sector)):
     if not industry or not industry.strip() or industry.strip().lower() == "all":
         return None
     clauses = []
     for term in _expand_industry_terms(industry):
-        for column in (User.industry, User.preferred_job_sector):
+        for column in columns:
             match = _column_matches_industry_term(column, term)
             if match is not None:
                 clauses.append(match)
@@ -266,6 +266,8 @@ def _provider_sort_column(sort_by: Optional[str]):
         "candidate": _USER_FULL_NAME_EXPR,
         "contact": User.phone,
         "role": User.company_name,
+        "industry": User.industry,
+        "industries": User.industry,
         "email": User.email,
         "created_at": User.created_at,
         "status": User.is_verified,
@@ -500,7 +502,20 @@ async def super_admin_login(body: SuperAdminLoginRequest, db: AsyncSession) -> S
         raise HTTPException(status_code=401, detail="Invalid credentials")
     token = create_access_token({"sub": user.id})
     refresh_token = create_refresh_token({"sub": user.id})
-    return SuperAdminLoginResponse(access_token=token, refresh_token=refresh_token, user={"id": user.id, "email": user.email, "first_name": user.first_name, "last_name": user.last_name, "role": "super_admin", "is_super_admin": True})
+    return SuperAdminLoginResponse(
+        access_token=token,
+        refresh_token=refresh_token,
+        user={
+            "id": user.id,
+            "email": user.email,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "phone": user.phone,
+            "profile_pic_url": user.profile_pic_url,
+            "role": "super_admin",
+            "is_super_admin": True,
+        },
+    )
 
 
 def super_admin_me(admin: User) -> SuperAdminProfileOut:
@@ -2338,8 +2353,12 @@ async def list_providers(
     sort_by: Optional[str] = None, sort_dir: Optional[str] = None,
     created_from: Optional[str] = None, created_to: Optional[str] = None,
     has_active_job: Optional[bool] = None,
+    industry: Optional[str] = None,
 ) -> AdminUserListResponse:
     provider_filters = [User.role == UserRole.provider, User.is_super_admin.is_(False)]
+    industry_clause = _seeker_industry_clause(industry, columns=(User.industry,))
+    if industry_clause is not None:
+        provider_filters.append(industry_clause)
     if search:
         provider_filters.append(_build_user_search_filter(search.strip(), include_company=True))
 
@@ -2399,12 +2418,15 @@ def _apply_provider_company_fields(user: User, body) -> None:
         "google_place_id",
         "google_maps_url",
     )
+    fields_set = getattr(body, "model_fields_set", set())
     for field in mapping:
         val = getattr(body, field, None)
         if val is not None:
             if isinstance(val, str):
                 val = val.strip() or None
             setattr(user, field, val)
+        elif field == "industry" and field in fields_set:
+            setattr(user, field, None)
     reviews = getattr(body, "company_reviews", None)
     if reviews is not None:
         user.company_reviews = reviews
@@ -2581,6 +2603,7 @@ async def get_provider_detail(user_id: str, db: AsyncSession) -> AdminProviderDe
         welcome_email_error=user.welcome_email_error,
         company_name=user.company_name,
         company_type=company_type,
+        industry=user.industry,
         company_location=user.company_location,
         company_address=user.company_address,
         company_size=user.company_size,
@@ -2833,6 +2856,7 @@ PROVIDER_EXPORT_FIELDS: dict[str, str] = {
     "phone": "Phone",
     "company_name": "Company Name",
     "company_type": "Company Type",
+    "industry": "Industry",
     "company_location": "Company Location",
     "company_size": "Company Size",
     "is_verified": "Verified",
@@ -2990,6 +3014,9 @@ async def export_providers(body: AdminUserExportRequest, db: AsyncSession) -> St
     field_keys, headers = _resolve_export_fields(body.fields, PROVIDER_EXPORT_FIELDS)
 
     provider_filters = [User.role == UserRole.provider, User.is_super_admin.is_(False)]
+    industry_clause = _seeker_industry_clause(body.industry, columns=(User.industry,))
+    if industry_clause is not None:
+        provider_filters.append(industry_clause)
     if body.search:
         provider_filters.append(_build_user_search_filter(body.search.strip(), include_company=True))
 

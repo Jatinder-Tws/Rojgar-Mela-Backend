@@ -63,6 +63,7 @@ class SupervisorItemOut(BaseModel):
     full_name: str
     email: str
     phone: Optional[str] = None
+    profile_pic_url: Optional[str] = None
     department: Optional[str] = None
     is_active: bool
     permissions: List[str]
