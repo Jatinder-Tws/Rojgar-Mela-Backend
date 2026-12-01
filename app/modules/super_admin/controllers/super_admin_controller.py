@@ -392,13 +392,33 @@ async def _seeker_has_resume(db: AsyncSession, user_id: str) -> bool:
     return result.scalar_one_or_none() is not None
 
 
-async def _check_duplicate(db: AsyncSession, email: str, phone: str, exclude_id: Optional[str] = None):
-    q = select(User).where(or_(User.email == email, User.phone == phone), User.is_super_admin.is_(False))
-    if exclude_id:
-        q = q.where(User.id != exclude_id)
-    existing = (await db.execute(q)).scalar_one_or_none()
-    if existing:
-        raise HTTPException(status_code=409, detail="Email or phone already in use")
+async def _check_duplicate(
+    db: AsyncSession,
+    email: Optional[str],
+    phone: Optional[str],
+    exclude_id: Optional[str] = None,
+):
+    """Ensure email and phone are not already used by another non-super-admin user."""
+    if email:
+        normalized_email = email.strip().lower()
+        q_email = select(User.id).where(
+            func.lower(User.email) == normalized_email,
+            User.is_super_admin.is_(False),
+        )
+        if exclude_id:
+            q_email = q_email.where(User.id != exclude_id)
+        if (await db.execute(q_email.limit(1))).scalar_one_or_none():
+            raise HTTPException(status_code=409, detail="Email already in use")
+
+    if phone:
+        q_phone = select(User.id).where(
+            User.phone == phone,
+            User.is_super_admin.is_(False),
+        )
+        if exclude_id:
+            q_phone = q_phone.where(User.id != exclude_id)
+        if (await db.execute(q_phone.limit(1))).scalar_one_or_none():
+            raise HTTPException(status_code=409, detail="Phone number already in use")
 
 
 async def _seeker_job_fair_names(db: AsyncSession, seeker_id: str) -> List[str]:
@@ -435,16 +455,19 @@ async def _hard_delete_user(db: AsyncSession, user: User) -> None:
 
 async def _apply_user_update(db: AsyncSession, user: User, body):
     data = body.model_dump(exclude_unset=True)
-    if "email" in data or "phone" in data:
-        email = data.get("email", user.email)
-        phone = _normalize_phone(data.get("phone", user.phone))
-        if len(phone) != 10:
+    if "email" in data and data["email"] is not None:
+        new_email = data["email"].strip()
+        if new_email.lower() != (user.email or "").strip().lower():
+            await _check_duplicate(db, new_email, None, exclude_id=user.id)
+            user.email = new_email
+    if "phone" in data and data["phone"] is not None:
+        new_phone = _normalize_phone(data["phone"])
+        if len(new_phone) != 10:
             raise HTTPException(status_code=400, detail="Phone must be 10 digits")
-        await _check_duplicate(db, email, phone, exclude_id=user.id)
-        user.email = email
-        if phone != (user.phone or ""):
+        if new_phone != _normalize_phone(user.phone or ""):
+            await _check_duplicate(db, None, new_phone, exclude_id=user.id)
             user.is_phone_verified = False
-        user.phone = phone
+            user.phone = new_phone
     if "first_name" in data:
         user.first_name = data["first_name"].strip()
     if "last_name" in data:
