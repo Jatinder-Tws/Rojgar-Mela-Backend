@@ -6,10 +6,13 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from fastapi import BackgroundTasks, HTTPException, UploadFile
-from fastapi.responses import FileResponse
-from sqlalchemy import select
+from fastapi.responses import FileResponse, Response
+import httpx
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_upload_dir
+from app.modules.jobs_portal.models.external_candidate import ExternalCandidate
 from app.modules.jobs_portal.models.portfolio import Portfolio
 from app.modules.jobs_portal.models.resume import Resume
 from app.shared.models.user import User
@@ -331,23 +334,89 @@ async def download_my_resume(user: User, db: AsyncSession) -> FileResponse:
     return FileResponse(path=resume.file_path, filename=resume.filename, media_type=media_type)
 
 
-async def download_candidate_resume(user_id: str, db: AsyncSession) -> FileResponse:
+async def _find_external_resume_url(user_id: str, db: AsyncSession) -> str | None:
+    user_row = (
+        await db.execute(select(User.email).where(User.id == user_id).limit(1))
+    ).scalar_one_or_none()
+    if not user_row or not user_row.strip():
+        return None
+    ext_url = (
+        await db.execute(
+            select(ExternalCandidate.resume_url)
+            .where(
+                func.lower(ExternalCandidate.email) == user_row.strip().lower(),
+                ExternalCandidate.resume_url.isnot(None),
+                func.trim(ExternalCandidate.resume_url) != "",
+            )
+            .order_by(ExternalCandidate.applied_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return ext_url.strip() if ext_url else None
+
+
+def _resolve_local_resume_path(raw_path: str) -> str | None:
+    candidates = [raw_path, raw_path.lstrip("/")]
+    upload_dir = get_upload_dir()
+    if upload_dir:
+        rel = raw_path.lstrip("/")
+        if rel.startswith("uploads/"):
+            rel = rel[len("uploads/"):]
+        candidates.append(os.path.join(upload_dir, rel))
+        candidates.append(os.path.join(upload_dir, os.path.basename(raw_path)))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+async def download_candidate_resume(user_id: str, db: AsyncSession) -> Response:
     result = await db.execute(select(Resume).where(Resume.user_id == user_id).order_by(Resume.created_at.desc()).limit(1))
     resume = result.scalar_one_or_none()
-    if not resume or not resume.file_path:
-        raise HTTPException(status_code=404, detail="Resume not found")
-    if not os.path.exists(resume.file_path):
-        raise HTTPException(status_code=404, detail="Resume file not found on server")
-    media_type = "application/pdf" if resume.filename.lower().endswith(".pdf") else "application/octet-stream"
-    return FileResponse(path=resume.file_path, filename=resume.filename, media_type=media_type)
+    if resume and resume.file_path and os.path.exists(resume.file_path):
+        media_type = "application/pdf" if resume.filename.lower().endswith(".pdf") else "application/octet-stream"
+        return FileResponse(path=resume.file_path, filename=resume.filename, media_type=media_type)
+
+    ext_url = await _find_external_resume_url(user_id, db)
+    if ext_url:
+        if ext_url.lower().startswith(("http://", "https://")):
+            try:
+                async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+                    resp = await client.get(ext_url)
+                    if resp.status_code == 200 and resp.content:
+                        filename = os.path.basename(ext_url.split("?")[0]) or "resume.pdf"
+                        content_type = resp.headers.get("content-type") or (
+                            "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream"
+                        )
+                        return Response(
+                            content=resp.content,
+                            media_type=content_type,
+                            headers={"Content-Disposition": f'inline; filename="{filename}"'},
+                        )
+            except httpx.HTTPError as exc:
+                logger.warning("Failed fetching external resume for user %s: %s", user_id, exc)
+        else:
+            local_path = _resolve_local_resume_path(ext_url)
+            if local_path:
+                filename = os.path.basename(local_path) or "resume.pdf"
+                media_type = "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream"
+                return FileResponse(path=local_path, filename=filename, media_type=media_type)
+
+    raise HTTPException(status_code=404, detail="Resume not found")
 
 
 async def check_candidate_resume_status(user_id: str, db: AsyncSession) -> dict:
     result = await db.execute(select(Resume).where(Resume.user_id == user_id).order_by(Resume.created_at.desc()).limit(1))
     resume = result.scalar_one_or_none()
-    if not resume or not resume.file_path or not os.path.exists(resume.file_path):
-        return {"has_resume": False, "filename": None}
-    return {"has_resume": True, "filename": resume.filename}
+    if resume and resume.file_path and os.path.exists(resume.file_path):
+        return {"has_resume": True, "filename": resume.filename}
+
+    ext_url = await _find_external_resume_url(user_id, db)
+    if ext_url:
+        filename = os.path.basename(ext_url.split("?")[0]) or "resume.pdf"
+        return {"has_resume": True, "filename": filename}
+
+    return {"has_resume": False, "filename": None}
 
 
 async def improve_resume(request: ResumeImproveRequest, db: AsyncSession) -> dict:

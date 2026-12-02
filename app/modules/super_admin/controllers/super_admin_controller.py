@@ -47,6 +47,7 @@ import uuid as uuid_lib
 from fastapi import UploadFile
 from app.modules.jobs_portal.models.application import Application, ApplicationStatus
 from app.modules.jobs_portal.models.assessment import AssessmentResult, AssessmentSession
+from app.modules.jobs_portal.models.external_candidate import ExternalCandidate
 from app.modules.jobs_portal.models.interview import Interview
 from app.modules.jobs_portal.models.job import JobPosting
 from app.modules.jobs_portal.models.match import Match
@@ -375,21 +376,48 @@ async def _last_active_map(db: AsyncSession, user_ids: List[str]) -> dict:
 
 
 async def _seeker_has_resume_ids(db: AsyncSession, user_ids: List[str]) -> set:
-    """Same rule as job-fair seeker_resume_url: Resume row exists for the seeker."""
+    """Same rule as job-fair seeker_resume_url: Resume row or ExternalCandidate.resume_url exists."""
     if not user_ids:
         return set()
     result = await db.execute(
         select(Resume.user_id).where(Resume.user_id.in_(user_ids)).distinct()
     )
-    return {row[0] for row in result.all()}
+    found = {row[0] for row in result.all()}
+    missing = [uid for uid in user_ids if uid not in found]
+    if missing:
+        user_rows = (
+            await db.execute(
+                select(User.id, User.email).where(
+                    User.id.in_(missing),
+                    User.email.isnot(None),
+                    func.trim(User.email) != "",
+                )
+            )
+        ).all()
+        email_to_uids: dict[str, list[str]] = {}
+        for uid, email in user_rows:
+            email_to_uids.setdefault(email.strip().lower(), []).append(uid)
+        if email_to_uids:
+            ext_rows = (
+                await db.execute(
+                    select(func.lower(ExternalCandidate.email))
+                    .where(
+                        func.lower(ExternalCandidate.email).in_(list(email_to_uids.keys())),
+                        ExternalCandidate.resume_url.isnot(None),
+                        func.trim(ExternalCandidate.resume_url) != "",
+                    )
+                    .distinct()
+                )
+            ).all()
+            for (ext_email,) in ext_rows:
+                for uid in email_to_uids.get((ext_email or "").strip().lower(), []):
+                    found.add(uid)
+    return found
 
 
 async def _seeker_has_resume(db: AsyncSession, user_id: str) -> bool:
-    """Same rule as job-fair seeker_resume_url: Resume row exists for the seeker."""
-    result = await db.execute(
-        select(Resume.id).where(Resume.user_id == user_id).limit(1)
-    )
-    return result.scalar_one_or_none() is not None
+    """Same rule as job-fair seeker_resume_url: Resume row or ExternalCandidate.resume_url exists."""
+    return user_id in await _seeker_has_resume_ids(db, [user_id])
 
 
 async def _check_duplicate(

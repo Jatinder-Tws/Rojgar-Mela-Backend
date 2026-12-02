@@ -1124,18 +1124,48 @@ def _extract_city_label(location: str) -> Optional[str]:
 # as clicking the chip (title/industry/location/experience) — not description
 # keyword scans, which produced false positives.
 _BROWSE_CATEGORIES: list[dict[str, Any]] = [
+    {"key": "manufacturing", "label": "Manufacturing", "query": "manufacturing"},
+    {"key": "engineering", "label": "Engineering", "query": "engineer"},
+    {"key": "technician", "label": "Technician & ITI", "query": "technician"},
+    {"key": "production", "label": "Production", "query": "production"},
+    {"key": "operations", "label": "Operations", "query": "operations"},
+    {"key": "automotive", "label": "Automotive", "query": "automobile"},
+    {"key": "electrical", "label": "Electrical", "query": "electrical"},
+    {"key": "mechanical", "label": "Mechanical", "query": "mechanical"},
+    {"key": "supply_chain", "label": "Supply Chain", "query": "supply chain"},
+    {"key": "logistics", "label": "Logistics", "query": "logistics"},
+    {"key": "sales", "label": "Sales", "query": "sales"},
+    {"key": "marketing", "label": "Marketing", "query": "marketing"},
+    {"key": "accounts", "label": "Accounts", "query": "account"},
+    {"key": "banking_finance", "label": "Banking & Finance", "query": "banking"},
+    {"key": "hr_admin", "label": "HR & Admin", "query": "hr"},
+    {"key": "software_it", "label": "Software & IT", "query": "software"},
+    {"key": "data_science", "label": "Data Science", "query": "data science"},
+    {"key": "project_mgmt", "label": "Project Mgmt", "query": "project manager"},
+    {"key": "healthcare", "label": "Healthcare", "query": "health"},
+    {"key": "retail", "label": "Retail", "query": "retail"},
+    {"key": "customer_support", "label": "Support", "query": "support"},
+    {"key": "construction", "label": "Construction", "query": "construction"},
+    {"key": "hospitality", "label": "Hospitality", "query": "hospitality"},
+    {"key": "education", "label": "Education", "query": "education"},
+    {"key": "fresher", "label": "Fresher", "query": "fresher"},
     {"key": "remote", "label": "Remote", "query": "remote"},
     {"key": "mnc", "label": "MNC", "query": "mnc"},
-    {"key": "fresher", "label": "Fresher", "query": "fresher"},
-    {"key": "supply_chain", "label": "Supply Chain", "query": "supply chain"},
-    {"key": "software_it", "label": "Software & IT", "query": "software"},
-    {"key": "marketing", "label": "Marketing", "query": "marketing"},
-    {"key": "banking_finance", "label": "Banking & Finance", "query": "banking"},
-    {"key": "project_mgmt", "label": "Project Mgmt", "query": "project manager"},
-    {"key": "sales", "label": "Sales", "query": "sales"},
-    {"key": "data_science", "label": "Data Science", "query": "data science"},
     {"key": "internship", "label": "Internship", "query": "internship"},
 ]
+
+_GENERIC_INDUSTRIES = frozenset({
+    "other",
+    "others",
+    "n/a",
+    "na",
+    "none",
+    "not specified",
+    "any",
+    "all",
+    "general",
+})
+_MAX_BROWSE_CATEGORIES = 12
 
 
 async def _count_category_jobs(db: AsyncSession, cat: dict[str, Any]) -> int:
@@ -1229,6 +1259,62 @@ async def get_job_browse_meta(
                 "count": count,
             }
         )
+
+    # Supplement with top live industries from DB so every active domain appears
+    if len(categories) < _MAX_BROWSE_CATEGORIES:
+        ind_rows = (
+            await db.execute(
+                select(JobPosting.industry, func.count())
+                .filter(
+                    JobPosting.is_active == True,
+                    JobPosting.industry.isnot(None),
+                    func.trim(JobPosting.industry) != "",
+                )
+                .group_by(JobPosting.industry)
+                .order_by(desc(func.count()))
+                .limit(30)
+            )
+        ).all()
+
+        existing_terms = [
+            (c["query"].lower(), c["label"].lower()) for c in categories
+        ]
+        seen_keys = {c["key"] for c in categories}
+
+        for raw_ind, _ind_count in ind_rows:
+            ind = (raw_ind or "").strip()
+            ind_lower = ind.lower()
+            if not ind or ind_lower in _GENERIC_INDUSTRIES:
+                continue
+            if any(
+                q in ind_lower or ind_lower in lbl or lbl in ind_lower
+                for q, lbl in existing_terms
+            ):
+                continue
+            slug = re.sub(r"[^a-z0-9]+", "_", ind_lower).strip("_")
+            if not slug:
+                continue
+            key = f"industry_{slug}"
+            if key in seen_keys:
+                continue
+            count = await _count_category_jobs(db, {"query": ind})
+            if count <= 0:
+                continue
+            seen_keys.add(key)
+            existing_terms.append((ind_lower, ind_lower))
+            categories.append(
+                {
+                    "key": key,
+                    "label": ind,
+                    "query": ind,
+                    "count": count,
+                }
+            )
+            if len(categories) >= _MAX_BROWSE_CATEGORIES:
+                break
+
+    categories.sort(key=lambda c: (-c["count"], c["label"].lower()))
+    categories = categories[:_MAX_BROWSE_CATEGORIES]
 
     popular_titles = [
         {"label": title_labels[k], "count": title_counts[k]}
