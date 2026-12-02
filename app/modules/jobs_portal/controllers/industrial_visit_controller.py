@@ -233,6 +233,15 @@ async def ensure_default_visit(db: AsyncSession) -> IndustrialVisit:
     if visit:
         return await _align_placeholder_visit(db, visit)
 
+    # Respect admin's choice if non-deleted visits exist and all are marked Inactive
+    any_existing = (
+        await db.execute(
+            select(IndustrialVisit.id).where(_visit_not_deleted()).limit(1)
+        )
+    ).scalar_one_or_none()
+    if any_existing is not None:
+        raise HTTPException(status_code=404, detail="This industrial visit is not available")
+
     named = await db.execute(
         select(IndustrialVisit).where(IndustrialVisit.slug == DEFAULT_VISIT_SLUG)
     )
@@ -477,7 +486,6 @@ async def admin_list_visits(
     is_active: Optional[bool] = None,
 ) -> IndustrialVisitAdminListResponse:
     await _backfill_null_is_deleted(db)
-    await ensure_default_visit(db)
     filters = [_visit_not_deleted()]
     if is_active is not None:
         filters.append(IndustrialVisit.is_active.is_(is_active))
