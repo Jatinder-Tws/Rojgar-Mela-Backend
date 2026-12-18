@@ -124,6 +124,7 @@ class IndustrialVisitCreate(BaseModel):
     venue: str = Field(..., min_length=2, max_length=300)
     college_name: Optional[str] = Field(None, max_length=200)
     is_active: bool = True
+    is_internship: bool = False
 
     @field_validator("title", "venue")
     @classmethod
@@ -140,6 +141,7 @@ class IndustrialVisitUpdate(BaseModel):
     venue: Optional[str] = Field(None, max_length=300)
     college_name: Optional[str] = Field(None, max_length=200)
     is_active: Optional[bool] = None
+    is_internship: Optional[bool] = None
 
 
 class IndustrialVisitAttendanceUpdate(BaseModel):
@@ -154,6 +156,7 @@ class IndustrialVisitPublicOut(BaseModel):
     college_name: Optional[str] = None
     slug: str
     is_active: bool
+    is_internship: bool = False
 
     @field_serializer("visit_date")
     def serialize_visit_date(self, value: datetime) -> str:
@@ -207,6 +210,7 @@ class IndustrialVisitAdminOut(BaseModel):
     slug: str
     check_in_slug: str
     is_active: bool
+    is_internship: bool = False
     certificates_sent_at: Optional[datetime] = None
     registration_url: str
     check_in_url: str

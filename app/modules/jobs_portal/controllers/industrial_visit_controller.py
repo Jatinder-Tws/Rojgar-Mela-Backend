@@ -171,6 +171,7 @@ def _visit_to_admin(visit: IndustrialVisit, stats: Optional[IndustrialVisitStats
         slug=visit.slug,
         check_in_slug=visit.check_in_slug,
         is_active=visit.is_active,
+        is_internship=bool(getattr(visit, "is_internship", False)),
         certificates_sent_at=visit.certificates_sent_at,
         registration_url=_registration_url(visit.slug),
         check_in_url=_check_in_url(visit.check_in_slug),
@@ -331,10 +332,16 @@ async def register_student(
             IndustrialVisitStudent.email == email,
         )
     )
+    is_internship = bool(getattr(visit, "is_internship", False))
+    duplicate_detail = (
+        "This email is already registered for this internship"
+        if is_internship
+        else "This email is already registered for this industrial visit"
+    )
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=409,
-            detail="This email is already registered for this industrial visit",
+            detail=duplicate_detail,
         )
 
     student = IndustrialVisitStudent(
@@ -358,7 +365,7 @@ async def register_student(
         await db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="This email is already registered for this industrial visit",
+            detail=duplicate_detail,
         )
     await db.refresh(student)
 
@@ -372,6 +379,7 @@ async def register_student(
             visit_title=visit.title,
             visit_date_display=_format_visit_date_display(visit.visit_date),
             venue=visit.venue or "",
+            is_internship=is_internship,
         )
     except Exception as exc:
         logger.error("Failed to send industrial visit invitation email to %s: %s", student.email, exc)
@@ -380,7 +388,11 @@ async def register_student(
         id=student.id,
         full_name=student.full_name,
         email=student.email,
-        message="You are registered. An invitation email has been sent. Bring your phone on visit day to scan the office check-in QR.",
+        message=(
+            "Internship application submitted successfully. A confirmation email has been sent."
+            if is_internship
+            else "You are registered. An invitation email has been sent. Bring your phone on visit day to scan the office check-in QR."
+        ),
     )
 
 
@@ -564,6 +576,7 @@ async def admin_create_visit(
         slug=slug,
         check_in_slug=generate_check_in_slug(),
         is_active=body.is_active,
+        is_internship=body.is_internship,
     )
     db.add(visit)
     await db.flush()
@@ -604,6 +617,8 @@ async def admin_update_visit(
         visit.college_name = (data["college_name"] or "").strip() or None
     if "is_active" in data and data["is_active"] is not None:
         visit.is_active = data["is_active"]
+    if "is_internship" in data and data["is_internship"] is not None:
+        visit.is_internship = data["is_internship"]
     visit.updated_at = datetime.utcnow()
     await log_audit_event(
         db,

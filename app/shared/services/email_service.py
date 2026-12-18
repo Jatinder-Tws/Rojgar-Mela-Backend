@@ -846,8 +846,9 @@ async def send_industrial_visit_invite_email(
     visit_title: str,
     visit_date_display: str,
     venue: str = "",
+    is_internship: bool = False,
 ) -> None:
-    """Invitation after public industrial-visit registration. Must not include the office check-in URL."""
+    """Invitation after public industrial-visit or internship registration. Must not include the office check-in URL."""
     template = _env.get_template("industrial_visit_invite_email.html")
     html = template.render(
         first_name=first_name or "there",
@@ -855,12 +856,18 @@ async def send_industrial_visit_invite_email(
         visit_title=visit_title,
         visit_date_display=visit_date_display or "",
         venue=venue or "",
+        is_internship=bool(is_internship),
         year=datetime.utcnow().year,
         **_support_context(),
     )
+    subject = (
+        f"Internship Application Confirmed: {visit_title} – RojgarMela.AI"
+        if is_internship
+        else f"Invitation: {visit_title} – RojgarMela.AI"
+    )
     await _send_branded_email(
         to_email,
-        f"Invitation: {visit_title} – RojgarMela.AI",
+        subject,
         html,
         raise_on_error=True,
     )
